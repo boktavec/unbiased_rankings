@@ -1,8 +1,8 @@
 # Pull request
 
+## Summary
 **Issue:** [One-line issue summary](https://github.com/owner/repo/issues/123)
 
-## Summary
 <!-- Briefly describe the changes. -->
 
 ## Files changed
