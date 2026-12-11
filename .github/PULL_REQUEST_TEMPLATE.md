@@ -1,6 +1,6 @@
 # Pull request
 
-**Issue:** <!-- Link the GitHub issue -->
+**Issue:** [One-line issue summary](https://github.com/owner/repo/issues/123)
 
 ## Summary
 <!-- Briefly describe the changes. -->
