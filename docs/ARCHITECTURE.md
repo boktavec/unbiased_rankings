@@ -25,7 +25,7 @@ Secondary goal: the project is a vehicle for learning/demonstrating Kubernetes, 
 
 | Layer | Store | Notes |
 |---|---|---|
-| Raw | MinIO (S3) | Immutable API responses, timestamped. Enables full reproducibility. |
+| Raw | S3-compatible object storage (SeaweedFS locally) | Immutable API responses, timestamped. Enables full reproducibility. |
 | Clean | Postgres | Typed, validated tables. |
 | Marts | Postgres via dbt | Ranking tables per algorithm version; dbt tests + lineage docs. |
 | Orchestration | Dagster | Schedule, retry, backfill. |
@@ -42,8 +42,8 @@ A stream (Kafka/Redpanda/NATS) is added later when compute workers are split out
 
 - Proxmox host `btl`: 4-core i5-7500T, 31 GB RAM. **CPU is the constraint**; set requests/limits deliberately. RAM can be raised.
 - Kubernetes: 3 VMs (1 control plane, 2 workers). Namespaces `dev` and `prod`.
-- Postgres: CloudNativePG operator (plain single pod in sprint 1, operator later). Data on `nvme-guests`.
-- Backups: nightly encrypted dumps to S3-compatible storage (MinIO) on the second machine over Tailscale, scoped credentials, periodic restore drills.
+- Postgres: runs **outside the cluster** in its own LXC/VM on the Proxmox host (data on `nvme-guests`), like the other stateful services. Separate `dev` and `prod` databases with least-privilege roles per app; reachable from pods over the LAN only (host firewall + `pg_hba.conf` restricted to the node subnet). Credentials reach pods as Kubernetes secrets (see secrets sprint). Rationale: keeps stateful data independent of cluster rebuilds and frees cluster CPU/RAM.
+- Backups: nightly encrypted dumps (`pg_dump`/pgBackRest from the Postgres host) to S3-compatible storage (MinIO) on the second machine over Tailscale, scoped credentials, periodic restore drills.
 - Observability stack runs for this app: OpenTelemetry, Prometheus, Loki, Tempo, Grafana, with SLOs and alerts. Existing Prometheus in the `monitoring` LXC stays separate.
 
 ## Delivery

@@ -1,0 +1,5 @@
+CREATE TABLE stadiums (
+    id      INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name    TEXT NOT NULL,
+    team_id INTEGER UNIQUE REFERENCES teams(id)
+);
