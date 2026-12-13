@@ -1,0 +1,10 @@
+version: '3'
+
+dotenv:
+  - .env
+
+tasks:
+  db:tunnel:
+    desc: Open the PostgreSQL SSH tunnel; stop with Ctrl-C
+    cmds:
+      - ssh -o ExitOnForwardFailure=yes -N -L 5433:127.0.0.1:5432 rankings-db
