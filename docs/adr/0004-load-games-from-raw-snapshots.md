@@ -10,9 +10,11 @@ Raw CFBD snapshots are retained in object storage so clean relational data can b
 ## Decisions
 
 - Read the most recently uploaded `games_*.json` object from S3, using the object's `LastModified` timestamp across paginated results. Require its JSON body to be an array of dictionaries; log retrieval or validation failures and return `None`, which aborts that snapshot load rather than skipping individual games.
-- Resolve teams by their CFBD ID, not by name. If no row exists, insert the CFBD ID and source team name; return the generated local `team_id`. If it exists, return its local `team_id` without changing its name.
+- Resolve conferences by exact name, inserting them if missing; return the generated local `conference_id` and store it in each team's `conference_id`. A missing conference is valid for independent teams.
+- Resolve teams by their CFBD ID, not by name. If no row exists, insert the CFBD ID, source team name, and local conference ID; return the generated local `team_id`. If it exists, update its conference membership and return its local `team_id` without changing its name.
 - Resolve stadiums by their CFBD venue ID, not by name. If no row exists, insert the CFBD ID and source stadium name; return the generated local `stadiums.stadium_id`. A stadium's owning team is not inferred from a game record.
 - Use local IDs for relationships in the clean tables; keep CFBD IDs as source identifiers.
+- Upsert games by CFBD game ID so rerunning a snapshot refreshes existing game facts instead of producing duplicate-key failures.
 - Create or resolve other reference records before inserting a game that depends on them.
 - Catch errors at the individual-game boundary, log the CFBD game ID and exception, skip that game, and continue processing the snapshot.
 - A reference lookup helper may catch its own error, log it, and return `None`; the game loader must treat a missing required ID as a failed game and skip it.
@@ -21,4 +23,4 @@ Raw CFBD snapshots are retained in object storage so clean relational data can b
 
 The loader can initialize an empty database and can be rerun without duplicating teams and stadiums identified by unique CFBD IDs. Valid games can load even when another row is malformed or fails validation. Logs provide the identifiers needed to investigate skipped data.
 
-When implementing the per-game transaction, ensure a failure does not leave a partially inserted game. Decide whether reference rows created while processing a skipped game should also roll back; the current team lookup obtains its own pooled connection, so transaction scope must be coordinated when the main game loop is implemented.
+When implementing the per-game transaction, ensure a failure does not leave a partially inserted game. Decide whether reference rows created while processing a skipped game should also roll back; the current reference lookups obtain their own pooled connections. Conference membership is modeled as current-state only, so loading historical seasons can overwrite a team's current conference with its conference at game time; add season-based membership if historical accuracy becomes a requirement.
