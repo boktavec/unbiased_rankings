@@ -2,6 +2,7 @@ import json
 import os
 import unittest
 from datetime import datetime, timezone
+from io import BytesIO
 from unittest.mock import patch
 
 from botocore.exceptions import ClientError
@@ -24,6 +25,49 @@ class S3DataTests(unittest.TestCase):
         )
         self.env.start()
         self.addCleanup(self.env.stop)
+
+    def test_downloads_newest_json_snapshot_across_pages(self):
+        older = datetime(2025, 1, 1, tzinfo=timezone.utc)
+        newer = datetime(2025, 1, 2, tzinfo=timezone.utc)
+        pages = [
+            {"Contents": [{"Key": "games_old.json", "LastModified": older}]},
+            {"Contents": [{"Key": "games_latest.json", "LastModified": newer}]},
+        ]
+        with patch("s3_client.boto3.client") as client_factory:
+            client = client_factory.return_value
+            client.get_paginator.return_value.paginate.return_value = pages
+            client.get_object.return_value = {"Body": BytesIO(b'[{"id": 123}]')}
+
+            with S3_Data() as storage:
+                games = storage.download_latest_games()
+
+            self.assertEqual(games, [{"id": 123}])
+            client.get_paginator.return_value.paginate.assert_called_once_with(
+                Bucket="raw-games", Prefix="games_"
+            )
+            client.get_object.assert_called_once_with(
+                Bucket="raw-games", Key="games_latest.json"
+            )
+            client.close.assert_called_once_with()
+
+    def test_download_latest_games_rejects_non_array_json(self):
+        with patch("s3_client.boto3.client") as client_factory:
+            client = client_factory.return_value
+            client.get_paginator.return_value.paginate.return_value = [
+                {"Contents": [{"Key": "games_latest.json", "LastModified": datetime.now(timezone.utc)}]}
+            ]
+            client.get_object.return_value = {"Body": BytesIO(b'{"id": 123}')}
+
+            with S3_Data() as storage, self.assertRaisesRegex(ValueError, "array of objects"):
+                storage.download_latest_games()
+
+    def test_download_latest_games_fails_when_bucket_has_no_snapshots(self):
+        with patch("s3_client.boto3.client") as client_factory:
+            client = client_factory.return_value
+            client.get_paginator.return_value.paginate.return_value = [{}]
+
+            with S3_Data() as storage, self.assertRaises(FileNotFoundError):
+                storage.download_latest_games()
 
     def test_uploads_json_when_timestamped_key_is_missing(self):
         fixed_time = datetime(2026, 12, 12, 3, 4, 5, 123456, tzinfo=timezone.utc)

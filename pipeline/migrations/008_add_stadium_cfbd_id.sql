@@ -1,0 +1,2 @@
+ALTER TABLE stadiums
+    ADD COLUMN cfbd_id INTEGER UNIQUE;

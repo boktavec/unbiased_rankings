@@ -45,6 +45,28 @@ class S3_Data:
             raise
         return True
 
+    def download_latest_games(self) -> list[dict[str, Any]]:
+        latest_object = None
+        paginator = self.client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=self.bucket, Prefix="games_"):
+            for obj in page.get("Contents", []):
+                if not obj["Key"].endswith(".json"):
+                    continue
+                if latest_object is None or obj["LastModified"] > latest_object["LastModified"]:
+                    latest_object = obj
+
+        if latest_object is None:
+            raise FileNotFoundError(f"No raw games snapshots found in s3://{self.bucket}")
+
+        key = latest_object["Key"]
+        response = self.client.get_object(Bucket=self.bucket, Key=key)
+        games = json.loads(response["Body"].read())
+        if not isinstance(games, list) or not all(isinstance(game, dict) for game in games):
+            raise ValueError(f"Raw games object {key} must contain a JSON array of objects.")
+
+        logger.info("Downloaded latest games snapshot from s3://%s/%s", self.bucket, key)
+        return games
+
     def upload_games(self, games: list[Any]) -> str | None:
         filename = datetime.now(timezone.utc).strftime("games_%Y%m%dT%H%M%S.%fZ.json")
         if self._object_exists(filename):
