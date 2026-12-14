@@ -71,24 +71,35 @@ def _get_team_id(
         return None
 
 
-def _get_stadium_id(db, cfbd_id: int | None, stadium_name: str | None) -> str | None:
-    """Return the local stadium ID, inserting the stadium if it is not present."""
+def _get_stadium_id(
+    db,
+    cfbd_id: int | None,
+    stadium_name: str | None,
+    home_team_id: str | None,
+    neutral_site: bool | None,
+) -> str | None:
+    """Return the local stadium ID, associating its home team when non-neutral."""
     try:
         if cfbd_id is None:
             raise ValueError("A CFBD stadium ID is required to identify a stadium.")
         if not stadium_name or not stadium_name.strip():
             raise ValueError("A stadium name is required when inserting a stadium.")
+        if neutral_site is not None and not isinstance(neutral_site, bool):
+            raise TypeError("Game neutralSite must be a boolean")
+        if neutral_site is False and not home_team_id:
+            raise ValueError("A home team ID is required for a non-neutral stadium.")
 
+        stadium_team_id = home_team_id if neutral_site is False else None
         with db.pool.connection() as connection:
             row = connection.execute(
                 """
-                INSERT INTO stadiums (cfbd_id, name)
-                VALUES (%s, %s)
+                INSERT INTO stadiums (cfbd_id, name, team_id)
+                VALUES (%s, %s, %s)
                 ON CONFLICT (cfbd_id) DO UPDATE
-                    SET cfbd_id = EXCLUDED.cfbd_id
+                    SET team_id = COALESCE(EXCLUDED.team_id, stadiums.team_id)
                 RETURNING stadium_id
                 """,
-                (cfbd_id, stadium_name),
+                (cfbd_id, stadium_name, stadium_team_id),
             ).fetchone()
             return row[0]
     except Exception:
@@ -136,7 +147,13 @@ def load_games(db) -> None:
                 logger.warning("Skipping CFBD game %s: could not resolve away team", game_id)
                 continue
 
-            stadium_id = _get_stadium_id(db, game.get("venueId"), game.get("venue"))
+            stadium_id = _get_stadium_id(
+                db,
+                game.get("venueId"),
+                game.get("venue"),
+                home_team_id,
+                game.get("neutralSite"),
+            )
             if stadium_id is None:
                 logger.warning("Skipping CFBD game %s: could not resolve stadium", game_id)
                 continue

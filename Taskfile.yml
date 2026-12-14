@@ -8,3 +8,43 @@ tasks:
     desc: Open the PostgreSQL SSH tunnel; stop with Ctrl-C
     cmds:
       - ssh -o ExitOnForwardFailure=yes -N -L 5433:127.0.0.1:5432 rankings-db
+
+  db:clear:
+    desc: Clear all project tables in the local Docker database
+    cmds:
+      - |
+        set -eu
+        : "${DATABASE_URL:?Set DATABASE_URL in .env}"
+        if ! python3 -c 'import sys; from urllib.parse import urlparse; u = urlparse(sys.argv[1]); sys.exit(0 if u.hostname in ("127.0.0.1", "localhost") and u.port == 5432 and u.path == "/rankings_dev" else 1)' "$DATABASE_URL"; then
+          echo "Refusing to clear anything except local rankings_dev at 127.0.0.1:5432." >&2
+          exit 1
+        fi
+        printf 'This permanently clears all project tables in local rankings_dev. Type CLEAR to continue: '
+        read -r confirmation
+        if [ "$confirmation" != "CLEAR" ]; then
+          echo "Aborted."
+          exit 1
+        fi
+        psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c 'TRUNCATE TABLE games, teams, stadiums, conferences, divisions RESTART IDENTITY CASCADE;'
+
+  db:reset:
+    desc: Recreate the local database schema and apply all migrations
+    cmds:
+      - |
+        set -eu
+        : "${DATABASE_URL:?Set DATABASE_URL in .env}"
+        if ! python3 -c 'import sys; from urllib.parse import urlparse; u = urlparse(sys.argv[1]); sys.exit(0 if u.hostname in ("127.0.0.1", "localhost") and u.port == 5432 and u.path == "/rankings_dev" else 1)' "$DATABASE_URL"; then
+          echo "Refusing to reset anything except local rankings_dev at 127.0.0.1:5432." >&2
+          exit 1
+        fi
+        printf 'This drops all objects in the local public schema and recreates it. Type RESET to continue: '
+        read -r confirmation
+        if [ "$confirmation" != "RESET" ]; then
+          echo "Aborted."
+          exit 1
+        fi
+        psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -c 'DROP SCHEMA public CASCADE; CREATE SCHEMA public;'
+        for migration in pipeline/migrations/*.sql; do
+          printf 'Applying %s\n' "$migration"
+          psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 --single-transaction -f "$migration"
+        done

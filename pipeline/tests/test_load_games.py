@@ -13,13 +13,14 @@ from load_games import (
 
 class LoadGamesHelperTests(unittest.TestCase):
     @staticmethod
-    def _game(game_id, home_id=101):
+    def _game(game_id, home_id=101, neutral_site=False):
         return {
             "id": game_id,
             "season": 2025,
             "startDate": "2025-08-30T19:30:00Z",
             "venueId": 303,
             "venue": "Example Stadium",
+            "neutralSite": neutral_site,
             "homeConference": "Big 12",
             "awayConference": "Big 12",
             "homeId": home_id,
@@ -68,6 +69,11 @@ class LoadGamesHelperTests(unittest.TestCase):
         )
         game_insert = connection.execute.call_args_list[-1].args[0]
         self.assertIn("ON CONFLICT (cfbd_id) DO UPDATE", game_insert)
+        stadium_insert = next(
+            call for call in connection.execute.call_args_list
+            if "INSERT INTO stadiums" in call.args[0]
+        )
+        self.assertEqual(stadium_insert.args[1], (303, "Example Stadium", "000101"))
         team_inserts = [
             call.args[1]
             for call in connection.execute.call_args_list
@@ -77,6 +83,22 @@ class LoadGamesHelperTests(unittest.TestCase):
             team_inserts,
             [(101, "Home University", "000007"), (202, "Away University", "000007")],
         )
+
+    def test_neutral_site_stadium_is_not_assigned_to_home_team(self):
+        inserted_games = []
+        db, connection = self._db(inserted_games)
+
+        with patch("load_games.S3_Data") as storage_factory:
+            storage_factory.return_value.__enter__.return_value.download_latest_games.return_value = [
+                self._game(9010, neutral_site=True)
+            ]
+            load_games(db)
+
+        stadium_insert = next(
+            call for call in connection.execute.call_args_list
+            if "INSERT INTO stadiums" in call.args[0]
+        )
+        self.assertEqual(stadium_insert.args[1], (303, "Example Stadium", None))
 
     def test_load_games_aborts_when_raw_snapshot_cannot_be_read(self):
         db = MagicMock()
@@ -186,19 +208,20 @@ class LoadGamesHelperTests(unittest.TestCase):
         connection = db.pool.connection.return_value.__enter__.return_value
         connection.execute.return_value.fetchone.return_value = ("000042",)
 
-        stadium_id = _get_stadium_id(db, 987, "Example Stadium")
+        stadium_id = _get_stadium_id(db, 987, "Example Stadium", "home01", False)
 
         self.assertEqual(stadium_id, "000042")
         query, params = connection.execute.call_args.args
         self.assertIn("ON CONFLICT (cfbd_id)", query)
         self.assertIn("RETURNING stadium_id", query)
-        self.assertEqual(params, (987, "Example Stadium"))
+        self.assertIn("COALESCE(EXCLUDED.team_id, stadiums.team_id)", query)
+        self.assertEqual(params, (987, "Example Stadium", "home01"))
 
     def test_stadium_lookup_error_is_logged_and_returns_none(self):
         db = Mock()
 
         with self.assertLogs("load_games", level="ERROR"):
-            stadium_id = _get_stadium_id(db, None, "Example Stadium")
+            stadium_id = _get_stadium_id(db, None, "Example Stadium", None, True)
 
         self.assertIsNone(stadium_id)
         db.pool.connection.assert_not_called()
