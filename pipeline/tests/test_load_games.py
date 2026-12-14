@@ -7,6 +7,7 @@ from load_games import (
     _get_latest_raw_games,
     _get_stadium_id,
     _get_team_id,
+    _parse_kickoff,
     load_games,
 )
 
@@ -124,6 +125,18 @@ class LoadGamesHelperTests(unittest.TestCase):
         self.assertEqual([row[0] for row in inserted_games], [9002])
         self.assertTrue(any("game insert failed" in message for message in logs.output))
 
+    def test_load_games_uses_one_transaction_per_game(self):
+        inserted_games = []
+        db, _ = self._db(inserted_games)
+
+        with patch("load_games.S3_Data") as storage_factory:
+            storage_factory.return_value.__enter__.return_value.download_latest_games.return_value = [
+                self._game(9001), self._game(9002)
+            ]
+            load_games(db)
+
+        self.assertEqual(db.pool.connection.call_count, 2)
+
     def test_load_games_skips_unresolved_reference_and_continues(self):
         inserted_games = []
         db, _ = self._db(inserted_games)
@@ -132,7 +145,7 @@ class LoadGamesHelperTests(unittest.TestCase):
             storage_factory.return_value.__enter__.return_value.download_latest_games.return_value = [
                 self._game(9001, home_id=None), self._game(9002)
             ]
-            with self.assertLogs("load_games", level="WARNING"):
+            with self.assertLogs("load_games", level="ERROR"):
                 load_games(db)
 
         self.assertEqual([row[0] for row in inserted_games], [9002])
@@ -159,12 +172,32 @@ class LoadGamesHelperTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn("bucket unavailable", logs.output[0])
 
+    def test_parse_kickoff_handles_zulu_and_offset_times(self):
+        expected = datetime(2025, 8, 30, 19, 30, tzinfo=timezone.utc)
+
+        self.assertEqual(_parse_kickoff("2025-08-30T19:30:00Z"), expected)
+        self.assertEqual(_parse_kickoff("2025-08-30T14:30:00-05:00"), expected)
+
+    def test_parse_kickoff_allows_missing_start_date(self):
+        self.assertIsNone(_parse_kickoff(None))
+
+    def test_parse_kickoff_rejects_naive_time(self):
+        with self.assertRaisesRegex(ValueError, "timezone"):
+            _parse_kickoff("2025-08-30T19:30:00")
+
+    def test_parse_kickoff_rejects_non_string(self):
+        with self.assertRaises(TypeError):
+            _parse_kickoff(1756582200)
+
+    def test_parse_kickoff_rejects_invalid_string(self):
+        with self.assertRaises(ValueError):
+            _parse_kickoff("not a date")
+
     def test_upserts_conference_by_name_and_returns_local_id(self):
-        db = MagicMock()
-        connection = db.pool.connection.return_value.__enter__.return_value
+        connection = MagicMock()
         connection.execute.return_value.fetchone.return_value = ("000007",)
 
-        conference_id = _get_conference_id(db, "Big 12")
+        conference_id = _get_conference_id(connection, "Big 12")
 
         self.assertEqual(conference_id, "000007")
         query, params = connection.execute.call_args.args
@@ -173,28 +206,23 @@ class LoadGamesHelperTests(unittest.TestCase):
         self.assertEqual(params, ("Big 12",))
 
     def test_missing_conference_name_returns_none_without_query(self):
-        db = Mock()
+        connection = Mock()
 
-        self.assertIsNone(_get_conference_id(db, None))
-        db.pool.connection.assert_not_called()
+        self.assertIsNone(_get_conference_id(connection, None))
+        connection.execute.assert_not_called()
 
-    def test_logs_conference_query_error_and_returns_none(self):
-        db = MagicMock()
-        connection = db.pool.connection.return_value.__enter__.return_value
+    def test_conference_query_error_is_raised(self):
+        connection = MagicMock()
         connection.execute.side_effect = RuntimeError("conference query failed")
 
-        with self.assertLogs("load_games", level="ERROR") as logs:
-            result = _get_conference_id(db, "Big 12")
-
-        self.assertIsNone(result)
-        self.assertIn("conference query failed", logs.output[0])
+        with self.assertRaisesRegex(RuntimeError, "conference query failed"):
+            _get_conference_id(connection, "Big 12")
 
     def test_upserts_by_cfbd_id_and_returns_local_team_id(self):
-        db = MagicMock()
-        connection = db.pool.connection.return_value.__enter__.return_value
+        connection = MagicMock()
         connection.execute.return_value.fetchone.return_value = ("000123",)
 
-        team_id = _get_team_id(db, 123, "Example University")
+        team_id = _get_team_id(connection, 123, "Example University")
 
         self.assertEqual(team_id, "000123")
         query, params = connection.execute.call_args.args
@@ -204,11 +232,10 @@ class LoadGamesHelperTests(unittest.TestCase):
         self.assertEqual(params, (123, "Example University", None))
 
     def test_upserts_stadium_by_cfbd_id_and_returns_local_id(self):
-        db = MagicMock()
-        connection = db.pool.connection.return_value.__enter__.return_value
+        connection = MagicMock()
         connection.execute.return_value.fetchone.return_value = ("000042",)
 
-        stadium_id = _get_stadium_id(db, 987, "Example Stadium", "home01", False)
+        stadium_id = _get_stadium_id(connection, 987, "Example Stadium", "home01", False)
 
         self.assertEqual(stadium_id, "000042")
         query, params = connection.execute.call_args.args
@@ -217,43 +244,33 @@ class LoadGamesHelperTests(unittest.TestCase):
         self.assertIn("COALESCE(EXCLUDED.team_id, stadiums.team_id)", query)
         self.assertEqual(params, (987, "Example Stadium", "home01"))
 
-    def test_stadium_lookup_error_is_logged_and_returns_none(self):
-        db = Mock()
+    def test_stadium_requires_cfbd_id(self):
+        connection = Mock()
 
-        with self.assertLogs("load_games", level="ERROR"):
-            stadium_id = _get_stadium_id(db, None, "Example Stadium", None, True)
+        with self.assertRaises(ValueError):
+            _get_stadium_id(connection, None, "Example Stadium", None, True)
+        connection.execute.assert_not_called()
 
-        self.assertIsNone(stadium_id)
-        db.pool.connection.assert_not_called()
+    def test_team_requires_cfbd_id(self):
+        connection = Mock()
 
-    def test_requires_cfbd_id(self):
-        db = Mock()
+        with self.assertRaises(ValueError):
+            _get_team_id(connection, None, "Example University")
+        connection.execute.assert_not_called()
 
-        with self.assertLogs("load_games", level="ERROR"):
-            result = _get_team_id(db, None, "Example University")
+    def test_team_requires_team_name(self):
+        connection = Mock()
 
-        self.assertIsNone(result)
-        db.pool.connection.assert_not_called()
+        with self.assertRaises(ValueError):
+            _get_team_id(connection, 123, "  ")
+        connection.execute.assert_not_called()
 
-    def test_requires_team_name(self):
-        db = Mock()
-
-        with self.assertLogs("load_games", level="ERROR"):
-            result = _get_team_id(db, 123, "  ")
-
-        self.assertIsNone(result)
-        db.pool.connection.assert_not_called()
-
-    def test_logs_database_error_and_returns_none(self):
-        db = MagicMock()
-        connection = db.pool.connection.return_value.__enter__.return_value
+    def test_team_database_error_is_raised(self):
+        connection = MagicMock()
         connection.execute.side_effect = RuntimeError("database unavailable")
 
-        with self.assertLogs("load_games", level="ERROR") as logs:
-            result = _get_team_id(db, 123, "Example University")
-
-        self.assertIsNone(result)
-        self.assertIn("database unavailable", logs.output[0])
+        with self.assertRaisesRegex(RuntimeError, "database unavailable"):
+            _get_team_id(connection, 123, "Example University")
 
 
 if __name__ == "__main__":
