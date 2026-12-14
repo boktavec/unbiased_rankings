@@ -1,6 +1,6 @@
 # ADR 0004: Load normalized games from raw snapshots
 
-- **Status:** Accepted
+- **Status:** Accepted; error handling in reference helpers and the per-game transaction follow-up are amended by [ADR 0005](0005-per-game-transactions-and-loader-structure.md)
 - **Decision:** Load each immutable CFBD game snapshot into the normalized Postgres tables by resolving or creating reference rows before inserting each game. Process games independently: log failures with the source game ID, skip that game, and continue with the rest of the snapshot.
 
 ## Context
