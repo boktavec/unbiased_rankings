@@ -2,10 +2,18 @@
 
 import logging
 from datetime import datetime
+from pathlib import Path
 
 from s3_client import S3_Data
 
 logger = logging.getLogger(__name__)
+log_file = Path(__file__).with_name("load_games.log")
+file_handler = logging.FileHandler(log_file, encoding="utf-8", delay=True)
+file_handler.setLevel(logging.WARNING)
+file_handler.setFormatter(
+    logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+)
+logger.addHandler(file_handler)
 
 
 def _get_latest_raw_games() -> list[dict] | None:
